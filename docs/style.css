@@ -1,3 +1,11 @@
+@font-face {
+  font-family: "HuaCe Kai";
+  src: url("assets/huace-kai.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
   --background: #10211a;
@@ -7,7 +15,8 @@
   --muted: #b7c8bc;
   --accent: #d7e9b7;
   --ink: #16271e;
-  font-family: Inter, system-ui, "Microsoft YaHei", sans-serif;
+  font-family: "HuaCe Kai", KaiTi, STKaiti, "Kaiti SC", serif;
+  letter-spacing: .025em;
   background: var(--background);
   color: var(--text);
 }
@@ -26,17 +35,17 @@ img { display: block; max-width: 100%; height: auto; }
 .github-link { border: 1px solid var(--line); border-radius: 99px; padding: 9px 17px; font-weight: 600; }
 .github-link:hover, .quiet:hover { background: var(--panel); }
 
-.hero { min-height: 650px; display: grid; grid-template-columns: 1fr .95fr; align-items: center; gap: clamp(18px, 5vw, 76px); padding: 67px 0 79px; }
+.hero { min-height: 690px; display: grid; grid-template-columns: 1fr .95fr; align-items: center; gap: clamp(20px, 6vw, 90px); padding: 78px 0 90px; }
 .hero-copy { position: relative; z-index: 1; }
 .eyebrow { font-size: .9rem; font-weight: 660; color: var(--accent); margin: 0 0 19px; }
 .eyebrow span { margin-inline: 4px; }
 h1, h2, h3, p { margin-top: 0; }
-h1 { margin-bottom: 25px; font-size: clamp(3.15rem, 6.25vw, 5.5rem); font-weight: 780; line-height: 1.11; letter-spacing: -.065em; }
-h2 { font-size: clamp(2rem, 4vw, 3.3rem); margin-bottom: 16px; line-height: 1.22; letter-spacing: -.045em; }
-h3 { font-size: 1.16rem; margin-bottom: 8px; }
-p { line-height: 1.72; }
-.intro { max-width: 34ch; color: var(--muted); font-size: clamp(1rem, 1.6vw, 1.125rem); }
-.hero-links { display: flex; flex-wrap: wrap; gap: 12px; margin: 27px 0 15px; }
+h1 { margin-bottom: 29px; font-size: clamp(2.85rem, 5.35vw, 4.65rem); font-weight: 720; line-height: 1.31; letter-spacing: .024em; }
+h2 { font-size: clamp(1.95rem, 3.8vw, 3.1rem); margin-bottom: 19px; line-height: 1.35; letter-spacing: .02em; }
+h3 { font-size: 1.22rem; margin-bottom: 11px; }
+p { line-height: 1.87; }
+.intro { max-width: 26em; color: var(--muted); font-size: clamp(1.05rem, 1.6vw, 1.23rem); }
+.hero-links { display: flex; flex-wrap: wrap; gap: 14px; margin: 31px 0 18px; }
 .button { display: inline-flex; min-height: 49px; padding: 12px 21px; border: 1px solid transparent; border-radius: 11px; align-items: center; justify-content: center; font-weight: 750; }
 .primary { color: var(--ink); background: var(--accent); }
 .primary:hover { background: #e6f3ce; }
@@ -54,7 +63,7 @@ p { line-height: 1.72; }
 .feature-layout { display: grid; grid-template-columns: minmax(210px, .9fr) 1.1fr; gap: 60px; padding-block: 72px; }
 .feature-layout .eyebrow { color: #3c624f; }
 .feature-list { border-top: 1px solid #b8c7ae; }
-.feature-list article { display: grid; grid-template-columns: minmax(145px, .75fr) 1.25fr; gap: 20px; padding: 19px 0; border-bottom: 1px solid #b8c7ae; align-items: baseline; }
+.feature-list article { display: grid; grid-template-columns: minmax(155px, .75fr) 1.25fr; gap: 24px; padding: 24px 0; border-bottom: 1px solid #b8c7ae; align-items: baseline; }
 .feature-list h3, .feature-list p { margin-bottom: 0; }
 .feature-list p { color: #385247; }
 
@@ -107,7 +116,7 @@ figcaption p { color: var(--muted); margin: 0; }
   .site-header nav { gap: 13px; font-size: .875rem; }
   .github-link { padding: 7px 10px; font-size: .82rem; }
   .hero { grid-template-columns: 1fr; padding: 48px 0 38px; gap: 29px; }
-  h1 { font-size: clamp(2.65rem, 11vw, 4rem); }
+  h1 { font-size: clamp(2.4rem, 9.5vw, 3.65rem); }
   .hero-visual { width: min(100%, 435px); justify-self: center; min-height: unset; aspect-ratio: 1 / 1.13; }
   .frame-front { left: 9%; width: 51%; }
   .frame-back { top: 38px; left: 47%; width: 46%; }

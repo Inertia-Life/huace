@@ -55,6 +55,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
     private static final int BG = 0xff101f1a, PANEL = 0xff1b3028, FRAME = 0xff385247;
@@ -62,6 +63,8 @@ public final class MainActivity extends Activity {
     private static final int ROSE = 0xffffc9bc, RED_PANEL = 0xff412d29, BLACK = 0xff080e0c;
     private static final int PERMISSIONS = 10, SYSTEM_REQUEST = 11, TRASH_BIN = 12;
     private static final int MOVE_MANAGE_MEDIA = 13, MOVE_MEDIA_LOCATION = 14;
+    private static final int REVIEW_BATCH = 15, BATCH_MANAGE_MEDIA = 16, BATCH_MEDIA_LOCATION = 17;
+    private static final int REVIEW_GROUP_SIZE = 200;
     private static final String ALL = "all", INBOX = "inbox", VIDEO = "video";
     private static final String TRASH = "trash", MOVE = "move";
     private static final String[] ARROWS = {"↑", "→", "↓", "←"};
@@ -103,6 +106,7 @@ public final class MainActivity extends Activity {
     private final CleanupAction[] cleanGestures = DEFAULT_CLEANUP.clone();
     private Gallery gallery;
     private TrashStore trash;
+    private ReviewEdits edits;
     private SharedPreferences prefs;
     private SwipeSensitivity swipeSensitivity;
     private Future<?> decoding;
@@ -113,10 +117,19 @@ public final class MainActivity extends Activity {
     private Set<String> inboxSources;
     private Operation pending;
     private Operation moveAfterAuthorization;
+    private boolean gridSelecting;
+    private final Set<Uri> gridSelection = new HashSet<>();
+    private ReviewEdits.Kind batchKind;
+    private List<ReviewEdits.Item> batchQueue = List.of();
+    private ReviewEdits.Plan pendingBatch;
+    private boolean batchSetupPending;
+    private final List<ReviewEdits.Change> batchChanges = new ArrayList<>();
+    private int batchTotal, batchCompleted;
 
     private TextView cleanTab, sortTab, menu, refresh, recycleBin, source, count, stageText, play, fileName, fileDetails, notice;
     private TextView previous, next, gridToggle, fewerColumns, moreColumns;
-    private LinearLayout cleanActions, targetActions, navigation, gridControls;
+    private TextView undo, gridHint, gridSelect, batchAlbum, batchRecycle;
+    private LinearLayout cleanActions, targetActions, navigation, gridControls, gridBatchActions;
     private MediaCard card;
     private ReviewGrid reviewGrid;
 
@@ -148,6 +161,7 @@ public final class MainActivity extends Activity {
         gallery = new Gallery(getContentResolver());
         trash = new TrashStore(this);
         prefs = getSharedPreferences("huace", MODE_PRIVATE);
+        edits = new ReviewEdits(gallery, trash, prefs);
         swipeSensitivity = SwipeSensitivity.valueOf(prefs.getString("swipe_sensitivity", SwipeSensitivity.STANDARD.name()));
         for (int i = 0; i < targets.length; i++) targets[i] = Gallery.Album.fromKey(prefs.getString("target_" + i, null));
         for (int i = 0; i < cleanGestures.length; i++) {
@@ -164,6 +178,7 @@ public final class MainActivity extends Activity {
         if (state != null) {
             pending = Operation.read(state.getBundle("operation"));
             moveAfterAuthorization = Operation.read(state.getBundle("moveAfterAuthorization"));
+            restoreBatchState(state);
         }
         buildScreen();
         render();
@@ -182,6 +197,7 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         if (pending != null) out.putBundle("operation", pending.save());
         if (moveAfterAuthorization != null) out.putBundle("moveAfterAuthorization", moveAfterAuthorization.save());
+        saveBatchState(out);
     }
 
     @Override protected void onDestroy() {
@@ -242,6 +258,8 @@ public final class MainActivity extends Activity {
         header.addView(recycleBin, binLayout);
         refresh = button("刷新", MUTED, PANEL, () -> {
             message = "";
+            gridSelecting = false;
+            gridSelection.clear();
             scan(true);
         });
         LinearLayout.LayoutParams refreshLayout = new LinearLayout.LayoutParams(dp(63), dp(42));
@@ -277,13 +295,21 @@ public final class MainActivity extends Activity {
         filter.addView(source, new LinearLayout.LayoutParams(0, dp(41), 1));
         count.setGravity(Gravity.CENTER);
         filter.addView(count, new LinearLayout.LayoutParams(dp(80), dp(41)));
+        undo = button("撤回", ACCENT, PANEL, this::undoLast);
+        LinearLayout.LayoutParams undoLayout = new LinearLayout.LayoutParams(dp(55), dp(41));
+        undoLayout.rightMargin = dp(5);
+        filter.addView(undo, undoLayout);
         gridToggle = button("网格", ACCENT, PANEL, () -> setGridMode(!gridMode));
         filter.addView(gridToggle, new LinearLayout.LayoutParams(dp(63), dp(41)));
         add(root, filter, 9, dp(41));
 
         gridControls = row();
-        TextView gridHint = text("点照片进入单张处理", 13, MUTED, false);
+        gridHint = text("点照片进入单张处理", 13, MUTED, false);
         gridControls.addView(gridHint, new LinearLayout.LayoutParams(0, dp(39), 1));
+        gridSelect = button("选择", ACCENT, PANEL, this::selectGridItems);
+        LinearLayout.LayoutParams selectLayout = new LinearLayout.LayoutParams(dp(86), dp(39));
+        selectLayout.rightMargin = dp(5);
+        gridControls.addView(gridSelect, selectLayout);
         moreColumns = button("−", ACCENT, PANEL, () -> resizeGrid(1, reviewGrid.getFirstVisiblePosition()));
         moreColumns.setContentDescription("缩小缩略图，显示更多照片");
         gridControls.addView(moreColumns, new LinearLayout.LayoutParams(dp(46), dp(39)));
@@ -306,7 +332,18 @@ public final class MainActivity extends Activity {
         stage.addView(card, new FrameLayout.LayoutParams(-1, -1));
         reviewGrid = new ReviewGrid(this, queue, prefs.getInt("review_grid_columns", 4));
         reviewGrid.setResizeListener(this::resizeGrid);
-        reviewGrid.setOnItemClickListener((parent, view, position, id) -> jumpTo(position));
+        reviewGrid.setOnItemClickListener((parent, view, position, id) -> {
+            if (busy()) return;
+            if (gridSelecting) toggleGridItem(position);
+            else jumpTo(position);
+        });
+        reviewGrid.setOnItemLongClickListener((parent, view, position, id) -> {
+            if (!busy()) {
+                gridSelecting = true;
+                toggleGridItem(position);
+            }
+            return true;
+        });
         stage.addView(reviewGrid, new FrameLayout.LayoutParams(-1, -1));
         stageText = text("", 16, MUTED, false);
         stageText.setGravity(Gravity.CENTER);
@@ -320,6 +357,12 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams stageLayout = new LinearLayout.LayoutParams(-1, 0, 1);
         stageLayout.topMargin = dp(8);
         root.addView(stage, stageLayout);
+
+        gridBatchActions = row();
+        batchRecycle = button("移入回收站", ROSE, RED_PANEL, this::requestBatchRecycle);
+        batchAlbum = button("移入相册", ACCENT, PANEL, this::chooseBatchAlbum);
+        pair(gridBatchActions, batchRecycle, batchAlbum, 46);
+        add(root, gridBatchActions, 7, dp(46));
 
         fileName = text("", 15, TEXT, true);
         add(root, fileName, 7, dp(24));
@@ -377,9 +420,42 @@ public final class MainActivity extends Activity {
 
     private void setGridMode(boolean show) {
         if (busy() || gridMode == show || (show && queue.isEmpty())) return;
+        if (!show && gridSelecting) {
+            gridSelecting = false;
+            gridSelection.clear();
+            updateGridSelection();
+            return;
+        }
         gridMode = show;
         prefs.edit().putBoolean("review_grid", show).apply();
         render();
+    }
+
+    private void toggleGridItem(int position) {
+        Uri uri = queue.get(position).uri();
+        if (!gridSelection.add(uri)) gridSelection.remove(uri);
+        updateGridSelection();
+    }
+
+    private void selectGridItems() {
+        if (busy() || queue.isEmpty()) return;
+        if (!gridSelecting) gridSelecting = true;
+        else if (gridSelection.size() == queue.size()) gridSelection.clear();
+        else for (Gallery.Media file : queue) gridSelection.add(file.uri());
+        updateGridSelection();
+    }
+
+    private void updateGridSelection() {
+        boolean active = gridMode && gridSelecting;
+        gridHint.setText(batchKind != null ? "正在处理…" : active ? "已选 " + gridSelection.size() + " 项" : "点选照片 · 长按多选");
+        gridSelect.setText(!active ? "选择" : gridSelection.size() == queue.size() ? "取消全选" : "全选");
+        available(gridSelect, !busy() && !queue.isEmpty());
+        gridToggle.setText(active ? "取消" : gridMode ? "单张" : "网格");
+        gridBatchActions.setVisibility(active ? View.VISIBLE : View.GONE);
+        available(batchRecycle, active && !busy() && !gridSelection.isEmpty());
+        available(batchAlbum, active && !busy() && !gridSelection.isEmpty());
+        available(undo, !active && !busy() && edits.hasHistory());
+        reviewGrid.updateSelection(active, gridSelection);
     }
 
     private void jumpTo(int position) {
@@ -429,6 +505,12 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code, permissions, grants);
+        if (code == BATCH_MEDIA_LOCATION && batchKind != null) {
+            batchSetupPending = false;
+            if (has(permission.ACCESS_MEDIA_LOCATION)) nextBatchGroup();
+            else finishBatch("没有获得照片写入所需授权。");
+            return;
+        }
         if (code == MOVE_MEDIA_LOCATION && moveAfterAuthorization != null) {
             Operation operation = moveAfterAuthorization;
             moveAfterAuthorization = null;
@@ -550,7 +632,7 @@ public final class MainActivity extends Activity {
 
     private Gallery.Media current() { return index < queue.size() ? queue.get(index) : null; }
 
-    private boolean busy() { return loading || pending != null || moveAfterAuthorization != null || applying; }
+    private boolean busy() { return loading || pending != null || moveAfterAuthorization != null || applying || batchKind != null; }
 
     private void navigate(int step) {
         if (busy()) return;
@@ -581,6 +663,7 @@ public final class MainActivity extends Activity {
         available(gridToggle, !busy() && (showGrid || !queue.isEmpty()));
         gridControls.setVisibility(showGrid ? View.VISIBLE : View.GONE);
         updateGridButtons();
+        updateGridSelection();
         reviewGrid.setVisibility(showGrid && !queue.isEmpty() ? View.VISIBLE : View.GONE);
         card.setVisibility(showGrid ? View.GONE : View.VISIBLE);
         renderShortcuts(ready);
@@ -597,6 +680,7 @@ public final class MainActivity extends Activity {
             card.setMedia(null, false);
             play.setVisibility(View.GONE);
             stageText.setText(loading ? "正在读取相册…" : "这里暂无媒体");
+            if (!message.isEmpty() && !busy()) gridHint.setText(message);
             stageText.setVisibility(queue.isEmpty() ? View.VISIBLE : View.GONE);
             reviewGrid.refresh(index, index);
             return;
@@ -843,6 +927,207 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
 
+    private List<Gallery.Media> selectedFiles() {
+        List<Gallery.Media> selected = new ArrayList<>();
+        for (Gallery.Media file : queue) if (gridSelection.contains(file.uri())) selected.add(file);
+        return selected;
+    }
+
+    private void requestBatchRecycle() {
+        List<Gallery.Media> selected = selectedFiles();
+        if (busy() || selected.isEmpty()) return;
+        new AlertDialog.Builder(this).setTitle("移入回收站 " + selected.size() + " 项？")
+            .setMessage("花册会保存本地副本。可以用「撤回」恢复这一批。")
+            .setPositiveButton("移入回收站", (dialog, which) -> beginBatch(ReviewEdits.Kind.RECYCLE, batchItems(selected, null)))
+            .setNegativeButton("取消", null).show();
+    }
+
+    private void chooseBatchAlbum() {
+        List<Gallery.Media> selected = selectedFiles();
+        if (busy() || selected.isEmpty()) return;
+        showAlbumPicker("选择这 " + selected.size() + " 项的目标相册", selected.get(0),
+            target -> beginBatch(ReviewEdits.Kind.MOVE, batchItems(selected, target)), null);
+    }
+
+    private List<ReviewEdits.Item> batchItems(List<Gallery.Media> files, Gallery.Album target) {
+        List<ReviewEdits.Item> items = new ArrayList<>(files.size());
+        for (Gallery.Media file : files) items.add(new ReviewEdits.Item(file, target));
+        return items;
+    }
+
+    private void undoLast() {
+        if (busy()) return;
+        List<ReviewEdits.Change> last = edits.last();
+        if (last.isEmpty()) return;
+        boolean restore = last.get(0).moved() == null;
+        List<ReviewEdits.Item> items = new ArrayList<>(last.size());
+        for (ReviewEdits.Change change : last) {
+            items.add(new ReviewEdits.Item(restore ? change.original() : change.moved(),
+                restore ? null : change.original().album(), restore ? null : change.original().name()));
+        }
+        beginBatch(restore ? ReviewEdits.Kind.RESTORE : ReviewEdits.Kind.RETURN, items);
+    }
+
+    private void beginBatch(ReviewEdits.Kind kind, List<ReviewEdits.Item> items) {
+        if (busy() || items.isEmpty()) return;
+        if (kind == ReviewEdits.Kind.RECYCLE && Build.VERSION.SDK_INT < 31) {
+            showBatchMessage("批量回收需要 Android 12 或以上版本。");
+            return;
+        }
+        batchKind = kind;
+        batchTotal = items.size();
+        batchCompleted = 0;
+        batchChanges.clear();
+        batchQueue = new ArrayList<>();
+        for (ReviewEdits.Item item : items) {
+            if (kind != ReviewEdits.Kind.RECYCLE && kind != ReviewEdits.Kind.RESTORE
+                    || (access() & (item.file().video() ? 2 : 1)) != 0) batchQueue.add(item);
+        }
+        if (batchQueue.isEmpty()) {
+            batchKind = null;
+            showBatchMessage("请先允许花册访问全部此类媒体。");
+            return;
+        }
+        card.enableSwipes(false);
+        render();
+        authorizeBatch();
+    }
+
+    private void authorizeBatch() {
+        if (Build.VERSION.SDK_INT >= 31 && !MediaStore.canManageMedia(this)) {
+            try {
+                batchSetupPending = true;
+                startActivityForResult(manageMediaIntent(), BATCH_MANAGE_MEDIA);
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                finishBatch("请先在系统的特殊应用权限中开启媒体管理。");
+            }
+        } else if (Build.VERSION.SDK_INT >= 31 && (batchKind == ReviewEdits.Kind.MOVE || batchKind == ReviewEdits.Kind.RETURN)
+                && !has(permission.ACCESS_MEDIA_LOCATION)) {
+            batchSetupPending = true;
+            requestPermissions(new String[] {permission.ACCESS_MEDIA_LOCATION}, BATCH_MEDIA_LOCATION);
+        } else {
+            nextBatchGroup();
+        }
+    }
+
+    private void nextBatchGroup() {
+        if (batchQueue.isEmpty()) { finishBatch(""); return; }
+        int size = Math.min(REVIEW_GROUP_SIZE, batchQueue.size());
+        List<ReviewEdits.Item> group = new ArrayList<>(batchQueue.subList(0, size));
+        batchQueue = batchQueue.subList(size, batchQueue.size());
+        ReviewEdits.Kind kind = batchKind;
+        database.execute(() -> {
+            ReviewEdits.Plan plan = edits.prepare(kind, group);
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                if (plan.requested().isEmpty()) completeBatchGroup(plan, Set.of());
+                else requestBatchSystem(plan);
+            });
+        });
+    }
+
+    private void requestBatchSystem(ReviewEdits.Plan plan) {
+        try {
+            PendingIntent prompt = switch (batchKind) {
+                case MOVE, RETURN -> MediaStore.createWriteRequest(getContentResolver(), plan.requested());
+                case RECYCLE, RESTORE -> MediaStore.createTrashRequest(getContentResolver(), plan.requested(),
+                    batchKind == ReviewEdits.Kind.RECYCLE);
+            };
+            pendingBatch = plan;
+            startIntentSenderForResult(prompt.getIntentSender(), REVIEW_BATCH, null, 0, 0, 0);
+        } catch (Exception unavailable) {
+            pendingBatch = null;
+            finishBatch("系统未能完成本次授权。");
+        }
+    }
+
+    private void completeBatchGroup(ReviewEdits.Plan plan, Set<Uri> authorized) {
+        ReviewEdits.Kind kind = batchKind;
+        database.execute(() -> {
+            List<ReviewEdits.Change> done = edits.complete(kind, plan, authorized);
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                if (!done.isEmpty()) {
+                    batchCompleted += done.size();
+                    Set<Uri> completedUris = new HashSet<>();
+                    for (ReviewEdits.Change change : done) completedUris.add(change.original().uri());
+                    gridSelection.removeAll(completedUris);
+                    if (kind == ReviewEdits.Kind.RESTORE || kind == ReviewEdits.Kind.RETURN) {
+                        List<ReviewEdits.Change> remaining = edits.last();
+                        remaining.removeIf(change -> completedUris.contains(change.original().uri()));
+                        edits.remember(remaining);
+                    } else {
+                        batchChanges.addAll(done);
+                        edits.remember(batchChanges);
+                    }
+                }
+                nextBatchGroup();
+            });
+        });
+    }
+
+    private void finishBatch(String fallback) {
+        boolean undoing = batchKind == ReviewEdits.Kind.RESTORE || batchKind == ReviewEdits.Kind.RETURN;
+        String verb = undoing ? "已撤回" : batchKind == ReviewEdits.Kind.RECYCLE ? "已移入回收站" : "已移入相册";
+        if (batchCompleted == 0 && !fallback.isEmpty()) message = fallback;
+        else {
+            int remaining = batchTotal - batchCompleted;
+            message = verb + " " + batchCompleted + " 项" + (remaining > 0 ? "，其余 " + remaining + " 项未处理。" : "。");
+        }
+        batchKind = null;
+        batchSetupPending = false;
+        batchQueue = List.of();
+        batchChanges.clear();
+        if (batchCompleted > 0) {
+            gridSelecting = !gridSelection.isEmpty();
+            scan();
+        } else if (loaded) {
+            render();
+            if (gridMode) gridHint.setText(message);
+        } else scan();
+    }
+
+    private void showBatchMessage(String value) {
+        say(value);
+        if (gridMode) gridHint.setText(value);
+    }
+
+    private void saveBatchState(Bundle out) {
+        if (batchKind == null) return;
+        if (pendingBatch == null && !batchSetupPending) return;
+        out.putString("batchKind", batchKind.name());
+        out.putBoolean("batchSetupPending", batchSetupPending);
+        out.putInt("batchTotal", batchTotal);
+        out.putInt("batchCompleted", batchCompleted);
+        int retained = Math.min(batchQueue.size(), REVIEW_GROUP_SIZE);
+        out.putString("batchQueue", ReviewEdits.encodeItems(batchQueue.subList(0, retained)));
+        if (pendingBatch != null) {
+            out.putString("batchPlan", ReviewEdits.encodeItems(pendingBatch.items()));
+            ArrayList<String> uris = new ArrayList<>();
+            for (Uri uri : pendingBatch.requested()) uris.add(uri.toString());
+            out.putStringArrayList("batchUris", uris);
+        }
+    }
+
+    private void restoreBatchState(Bundle state) {
+        String job = state.getString("batchKind");
+        if (job == null) return;
+        batchKind = ReviewEdits.Kind.valueOf(job);
+        batchSetupPending = state.getBoolean("batchSetupPending");
+        batchTotal = state.getInt("batchTotal");
+        batchCompleted = state.getInt("batchCompleted");
+        batchQueue = ReviewEdits.decodeItems(state.getString("batchQueue"));
+        if (batchCompleted > 0 && (batchKind == ReviewEdits.Kind.MOVE || batchKind == ReviewEdits.Kind.RECYCLE)) {
+            batchChanges.addAll(edits.last());
+        }
+        ArrayList<String> requested = state.getStringArrayList("batchUris");
+        if (requested != null) {
+            List<Uri> uris = new ArrayList<>();
+            for (String string : requested) uris.add(Uri.parse(string));
+            pendingBatch = new ReviewEdits.Plan(ReviewEdits.decodeItems(state.getString("batchPlan")), uris);
+        }
+    }
+
     private void chooseSource() {
         if (busy() || lastPermissions <= 0) return;
         List<String> keys = new ArrayList<>(List.of(ALL, INBOX, VIDEO));
@@ -864,6 +1149,8 @@ public final class MainActivity extends Activity {
                 dialog.dismiss();
                 reviewSource = keys.get(item);
                 prefs.edit().putString("review_source", reviewSource).apply();
+                gridSelecting = false;
+                gridSelection.clear();
                 message = "";
                 rebuild();
             }).setNegativeButton("取消", null).show();
@@ -926,12 +1213,18 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseTarget(int direction, boolean classify, boolean useNow) {
-        Gallery.Media file = current();
+        Runnable clear = classify && targets[direction] != null && !useNow
+            ? () -> setTarget(direction, true, null, false) : null;
+        showAlbumPicker(DIRECTIONS[direction] + " · 选择目标相册", useNow ? current() : null,
+            target -> setTarget(direction, classify, target, useNow), clear);
+    }
+
+    private void showAlbumPicker(String title, Gallery.Media file, Consumer<Gallery.Album> selected, Runnable clear) {
         List<Gallery.Album> albums = new ArrayList<>();
         List<String> labels = new ArrayList<>();
         for (Map.Entry<Gallery.Album, Integer> entry : sortedAlbums()) {
             Gallery.Album album = entry.getKey();
-            if (!album.accepts(true) || (useNow && file != null
+            if (!album.accepts(true) || (file != null
                     && (!album.volume().equals(file.album().volume()) || !album.accepts(file.video())))) continue;
             albums.add(album);
             labels.add(albumLabel(album, entry.getValue()) + (album.accepts(false) ? "" : " · 仅可接收视频"));
@@ -939,24 +1232,22 @@ public final class MainActivity extends Activity {
         for (Gallery.Album[] savedTargets : List.of(targets, cleanTargets)) {
             for (Gallery.Album saved : savedTargets) {
                 if (saved == null || albums.contains(saved)) continue;
-                if (useNow && file != null && (!saved.volume().equals(file.album().volume()) || !saved.accepts(file.video()))) continue;
+                if (file != null && (!saved.volume().equals(file.album().volume()) || !saved.accepts(file.video()))) continue;
                 albums.add(saved);
                 labels.add(albumLabel(saved, 0));
             }
         }
         labels.add("＋  新建相册");
-        AlertDialog.Builder chooser = new AlertDialog.Builder(this).setTitle(DIRECTIONS[direction] + " · 选择目标相册");
+        AlertDialog.Builder chooser = new AlertDialog.Builder(this).setTitle(title);
         chooser.setAdapter(dialogRows(chooser, android.R.layout.select_dialog_item, labels), (dialog, which) -> {
-                if (which == albums.size()) newAlbum(direction, classify, useNow);
-                else setTarget(direction, classify, albums.get(which), useNow);
+                if (which == albums.size()) newAlbum(file, selected);
+                else selected.accept(albums.get(which));
             }).setNegativeButton("取消", null);
-        if (classify && targets[direction] != null && !useNow) {
-            chooser.setNeutralButton("清空方向", (dialog, which) -> setTarget(direction, true, null, false));
-        }
+        if (clear != null) chooser.setNeutralButton("清空方向", (dialog, which) -> clear.run());
         chooser.show();
     }
 
-    private void newAlbum(int direction, boolean classify, boolean useNow) {
+    private void newAlbum(Gallery.Media file, Consumer<Gallery.Album> selected) {
         EditText name = new EditText(this);
         name.setTextColor(TEXT);
         name.setHint("相册名称");
@@ -974,10 +1265,9 @@ public final class MainActivity extends Activity {
                 name.setError("请输入 1 至 60 字的普通相册名称");
                 return;
             }
-            Gallery.Media file = current();
-            String volume = useNow && file != null ? file.album().volume() : Gallery.PRIMARY;
+            String volume = file == null ? Gallery.PRIMARY : file.album().volume();
             dialog.dismiss();
-            setTarget(direction, classify, new Gallery.Album(volume, "Pictures/" + title + "/"), useNow);
+            selected.accept(new Gallery.Album(volume, "Pictures/" + title + "/"));
         }));
         dialog.show();
     }
@@ -1126,6 +1416,19 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == BATCH_MANAGE_MEDIA && batchKind != null) {
+            batchSetupPending = false;
+            if (Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(this)) authorizeBatch();
+            else finishBatch("未开启媒体管理，所选照片仍在原处。");
+            return;
+        }
+        if (code == REVIEW_BATCH && pendingBatch != null && batchKind != null) {
+            ReviewEdits.Plan plan = pendingBatch;
+            pendingBatch = null;
+            if (result == RESULT_OK) completeBatchGroup(plan, new HashSet<>(plan.requested()));
+            else finishBatch("已取消本次操作。");
+            return;
+        }
         if (code == MOVE_MANAGE_MEDIA && moveAfterAuthorization != null) {
             Operation operation = moveAfterAuthorization;
             moveAfterAuthorization = null;
@@ -1199,6 +1502,7 @@ public final class MainActivity extends Activity {
     }
 
     private void complete(Gallery.Media original, Gallery.Media changed, String confirmation) {
+        edits.remember(List.of(new ReviewEdits.Change(original, changed)));
         message = confirmation;
         if (!loaded) { scan(); return; }
         if (changed == null) library.remove(original.uri());

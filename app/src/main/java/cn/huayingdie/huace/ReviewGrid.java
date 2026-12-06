@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.CancellationSignal;
 import android.util.LruCache;
 import android.util.Size;
@@ -18,6 +19,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -31,6 +33,8 @@ final class ReviewGrid extends PinchGrid {
     private final GradientDrawable selection = new GradientDrawable();
     private int columns, current;
     private boolean closed;
+    private boolean selecting;
+    private Set<Uri> selected = Set.of();
 
     ReviewGrid(Context context, List<Gallery.Media> files, int columns) {
         super(context);
@@ -76,6 +80,14 @@ final class ReviewGrid extends PinchGrid {
 
     void clearThumbnails() { cache.evictAll(); }
 
+    void updateSelection(boolean selecting, Set<Uri> selected) {
+        this.selecting = selecting;
+        this.selected = selected;
+        for (int i = 0; i < getChildCount(); i++) {
+            if (getChildAt(i) instanceof Cell cell) cell.showSelection();
+        }
+    }
+
     void close() {
         closed = true;
         thumbnails.shutdownNow();
@@ -110,8 +122,10 @@ final class ReviewGrid extends PinchGrid {
     private final class Cell extends FrameLayout {
         private final ImageView picture;
         private final TextView badge;
+        private final TextView check;
         private CancellationSignal request;
         private String shownKey;
+        private Gallery.Media file;
 
         Cell() {
             super(ReviewGrid.this.getContext());
@@ -127,10 +141,16 @@ final class ReviewGrid extends PinchGrid {
             badge.setTextSize(11);
             badge.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(badge, new FrameLayout.LayoutParams(dp(24), dp(20), Gravity.BOTTOM | Gravity.END));
+            check = new TextView(getContext());
+            check.setTextSize(15);
+            check.setGravity(Gravity.CENTER);
+            check.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(check, new FrameLayout.LayoutParams(dp(25), dp(25), Gravity.TOP | Gravity.END));
         }
 
         void bind(Gallery.Media file, int size, boolean full, boolean selected) {
-            setContentDescription(file.name());
+            this.file = file;
+            showSelection();
             setForeground(selected ? selection.getConstantState().newDrawable() : null);
             picture.setScaleType(full ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
             badge.setVisibility(file.video() ? VISIBLE : GONE);
@@ -150,6 +170,16 @@ final class ReviewGrid extends PinchGrid {
                 cache.put(key, bitmap);
                 ReviewGrid.this.post(() -> { if (!closed && request == signal) picture.setImageBitmap(bitmap); });
             });
+        }
+
+        void showSelection() {
+            if (file == null) return;
+            boolean active = selected.contains(file.uri());
+            check.setVisibility(selecting ? VISIBLE : GONE);
+            check.setText(active ? "✓" : "○");
+            check.setTextColor(active ? 0xff10231e : 0xfff0f1df);
+            check.setBackgroundColor(active ? 0xffd7e9b7 : 0xc7101f1a);
+            setContentDescription(file.name() + (selecting ? (active ? "，已选" : "，未选") : ""));
         }
     }
 

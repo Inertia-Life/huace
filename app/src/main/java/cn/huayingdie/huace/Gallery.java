@@ -106,8 +106,13 @@ final class Gallery {
     }
 
     Media move(Media file, Album target) {
+        return move(file, target, null);
+    }
+
+    Media move(Media file, Album target, String originalName) {
         ContentValues values = new ContentValues();
         values.put(MediaColumns.RELATIVE_PATH, target.path());
+        if (originalName != null && !originalName.equals(file.name())) values.put(MediaColumns.DISPLAY_NAME, originalName);
         // Constrain the update to the reviewed item while it is still in its original album.
         String selection = file.album().path().isEmpty()
             ? "(" + MediaColumns.RELATIVE_PATH + " IS NULL OR " + MediaColumns.RELATIVE_PATH + " IN ('','/'))"
