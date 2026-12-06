@@ -5,6 +5,7 @@ import static cn.huayingdie.huace.MediaCard.*;
 import android.Manifest.permission;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DatePickerDialog;
 import android.app.Dialog;
 import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
@@ -43,6 +44,9 @@ import android.widget.Toast;
 import android.widget.VideoView;
 
 import java.text.DateFormat;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
@@ -128,7 +132,7 @@ public final class MainActivity extends Activity {
 
     private TextView cleanTab, sortTab, menu, refresh, recycleBin, source, count, stageText, play, fileName, fileDetails, notice;
     private TextView previous, next, gridToggle, fewerColumns, moreColumns;
-    private TextView undo, gridHint, gridSelect, batchAlbum, batchRecycle;
+    private TextView undo, dateJump, gridHint, gridSelect, batchAlbum, batchRecycle;
     private LinearLayout cleanActions, targetActions, navigation, gridControls, gridBatchActions;
     private MediaCard card;
     private ReviewGrid reviewGrid;
@@ -294,7 +298,12 @@ public final class MainActivity extends Activity {
         count = text("", 13, MUTED, false);
         filter.addView(source, new LinearLayout.LayoutParams(0, dp(41), 1));
         count.setGravity(Gravity.CENTER);
-        filter.addView(count, new LinearLayout.LayoutParams(dp(80), dp(41)));
+        filter.addView(count, new LinearLayout.LayoutParams(dp(68), dp(41)));
+        dateJump = button("日期", ACCENT, PANEL, this::chooseDate);
+        dateJump.setContentDescription("跳转到日期");
+        LinearLayout.LayoutParams dateLayout = new LinearLayout.LayoutParams(dp(51), dp(41));
+        dateLayout.rightMargin = dp(5);
+        filter.addView(dateJump, dateLayout);
         undo = button("撤回", ACCENT, PANEL, this::undoLast);
         LinearLayout.LayoutParams undoLayout = new LinearLayout.LayoutParams(dp(55), dp(41));
         undoLayout.rightMargin = dp(5);
@@ -340,9 +349,17 @@ public final class MainActivity extends Activity {
         reviewGrid.setOnItemLongClickListener((parent, view, position, id) -> {
             if (!busy()) {
                 gridSelecting = true;
-                toggleGridItem(position);
+                gridSelection.add(queue.get(position).uri());
+                reviewGrid.armRangeSelection(position);
+                updateGridSelection();
             }
             return true;
+        });
+        reviewGrid.setRangeSelector(new PinchGrid.RangeSelector() {
+            @Override public boolean enabled() { return gridSelecting && !busy(); }
+            @Override public boolean add(int position) { return gridSelection.add(queue.get(position).uri()); }
+            @Override public void remove(int position) { gridSelection.remove(queue.get(position).uri()); }
+            @Override public void changed() { updateGridSelection(); }
         });
         stage.addView(reviewGrid, new FrameLayout.LayoutParams(-1, -1));
         stageText = text("", 16, MUTED, false);
@@ -455,6 +472,7 @@ public final class MainActivity extends Activity {
         available(batchRecycle, active && !busy() && !gridSelection.isEmpty());
         available(batchAlbum, active && !busy() && !gridSelection.isEmpty());
         available(undo, !active && !busy() && edits.hasHistory());
+        available(dateJump, !active && !busy() && !queue.isEmpty() && queue.get(0).date() > 0);
         reviewGrid.updateSelection(active, gridSelection);
     }
 
@@ -464,6 +482,58 @@ public final class MainActivity extends Activity {
         message = "";
         rememberPosition();
         setGridMode(false);
+    }
+
+    private void chooseDate() {
+        if (busy() || gridSelecting || queue.isEmpty() || queue.get(0).date() <= 0) return;
+        ZoneId zone = ZoneId.systemDefault();
+        int known = firstBefore(1);
+        LocalDate initial = dayAt(Math.min(index, known - 1), zone);
+        DatePickerDialog picker = new DatePickerDialog(this,
+            (view, year, month, day) -> jumpToDate(LocalDate.of(year, month + 1, day), zone),
+            initial.getYear(), initial.getMonthValue() - 1, initial.getDayOfMonth());
+        long oldest = startOfDay(dayAt(known - 1, zone), zone);
+        long newest = startOfDay(dayAt(0, zone), zone);
+        picker.getDatePicker().setMaxDate(Math.max(newest, picker.getDatePicker().getMaxDate()));
+        picker.getDatePicker().setMinDate(oldest);
+        picker.getDatePicker().setMaxDate(newest);
+        picker.setTitle("跳转到日期");
+        picker.show();
+    }
+
+    private void jumpToDate(LocalDate requested, ZoneId zone) {
+        if (busy() || gridSelecting || queue.isEmpty() || queue.get(0).date() <= 0) return;
+        int known = firstBefore(1);
+        int position = firstBefore(startOfDay(requested.plusDays(1), zone));
+        LocalDate matched = position < known ? dayAt(position, zone) : dayAt(known - 1, zone);
+        if (!matched.equals(requested) && position > 0) {
+            LocalDate newer = dayAt(position - 1, zone);
+            if (Math.abs(newer.toEpochDay() - requested.toEpochDay()) <= Math.abs(matched.toEpochDay() - requested.toEpochDay())) {
+                matched = newer;
+            }
+        }
+        index = firstBefore(startOfDay(matched.plusDays(1), zone));
+        rememberPosition();
+        message = (matched.equals(requested) ? "已跳至 " : "当天无照片，已跳至 ") + matched;
+        render();
+    }
+
+    private LocalDate dayAt(int position, ZoneId zone) {
+        return Instant.ofEpochMilli(queue.get(position).date()).atZone(zone).toLocalDate();
+    }
+
+    private static long startOfDay(LocalDate date, ZoneId zone) {
+        return date.atStartOfDay(zone).toInstant().toEpochMilli();
+    }
+
+    private int firstBefore(long timestamp) {
+        int low = 0, high = queue.size();
+        while (low < high) {
+            int middle = low + (high - low) / 2;
+            if (queue.get(middle).date() >= timestamp) low = middle + 1;
+            else high = middle;
+        }
+        return low;
     }
 
     private void resizeGrid(int step, int anchor) {
