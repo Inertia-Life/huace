@@ -14,8 +14,8 @@ class PinchGrid extends GridView {
     interface ResizeListener { void resizeBy(int step, int position); }
     interface RangeSelector {
         boolean enabled();
-        boolean add(int position);
-        void remove(int position);
+        boolean isSelected(int position);
+        boolean setSelected(int position, boolean selected);
         void changed();
     }
 
@@ -25,10 +25,11 @@ class PinchGrid extends GridView {
     private boolean pinching;
     private float accumulated;
     private final int touchSlop, edgeSize, maxScroll;
-    private final Set<Integer> addedInDrag = new HashSet<>();
+    private final Set<Integer> changedInDrag = new HashSet<>();
     private int anchor = INVALID_POSITION, rangeEnd;
     private float downX, downY, pointerX, pointerY;
     private boolean armed, scrolling, dragging;
+    private boolean armedSelect, selectingInDrag;
     private final Runnable scrollOnEdge = this::scrollRange;
 
     PinchGrid(Context context) {
@@ -63,6 +64,7 @@ class PinchGrid extends GridView {
 
     void armRangeSelection(int position) {
         anchor = position;
+        armedSelect = !rangeSelector.isSelected(position);
         armed = true;
     }
 
@@ -93,8 +95,9 @@ class PinchGrid extends GridView {
                     cancelGridTouch(event);
                     dragging = true;
                     rangeEnd = anchor;
-                    if (rangeSelector.add(anchor)) {
-                        addedInDrag.add(anchor);
+                    selectingInDrag = armed ? armedSelect : !rangeSelector.isSelected(anchor);
+                    if (rangeSelector.setSelected(anchor, selectingInDrag)) {
+                        changedInDrag.add(anchor);
                         rangeSelector.changed();
                     }
                 } else if (dy >= touchSlop && !armed) {
@@ -102,7 +105,7 @@ class PinchGrid extends GridView {
                 }
             }
             if (dragging) {
-                selectThrough(positionNear(pointerX, pointerY));
+                updateRange(positionNear(pointerX, pointerY));
                 removeCallbacks(scrollOnEdge);
                 if (edgeStep() != 0) postOnAnimation(scrollOnEdge);
                 return true;
@@ -110,7 +113,7 @@ class PinchGrid extends GridView {
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             boolean handled = dragging;
-            if (dragging && action == MotionEvent.ACTION_UP) selectThrough(positionNear(event.getX(), event.getY()));
+            if (dragging && action == MotionEvent.ACTION_UP) updateRange(positionNear(event.getX(), event.getY()));
             finishRange();
             if (handled) return true;
         }
@@ -127,7 +130,7 @@ class PinchGrid extends GridView {
     private void finishRange() {
         dragging = false;
         armed = false;
-        addedInDrag.clear();
+        changedInDrag.clear();
         removeCallbacks(scrollOnEdge);
     }
 
@@ -136,16 +139,28 @@ class PinchGrid extends GridView {
         super.onDetachedFromWindow();
     }
 
-    private void selectThrough(int position) {
+    private void updateRange(int position) {
         if (position == INVALID_POSITION || position == rangeEnd) return;
         int oldStart = Math.min(anchor, rangeEnd), oldEnd = Math.max(anchor, rangeEnd);
         int newStart = Math.min(anchor, position), newEnd = Math.max(anchor, position);
-        for (int i = oldStart; i < newStart; i++) if (addedInDrag.remove(i)) rangeSelector.remove(i);
-        for (int i = newEnd + 1; i <= oldEnd; i++) if (addedInDrag.remove(i)) rangeSelector.remove(i);
-        for (int i = newStart; i < oldStart; i++) if (rangeSelector.add(i)) addedInDrag.add(i);
-        for (int i = oldEnd + 1; i <= newEnd; i++) if (rangeSelector.add(i)) addedInDrag.add(i);
+        restoreRange(oldStart, newStart);
+        restoreRange(newEnd + 1, oldEnd + 1);
+        changeRange(newStart, oldStart);
+        changeRange(oldEnd + 1, newEnd + 1);
         rangeEnd = position;
         rangeSelector.changed();
+    }
+
+    private void restoreRange(int start, int end) {
+        for (int i = start; i < end; i++) {
+            if (changedInDrag.remove(i)) rangeSelector.setSelected(i, !selectingInDrag);
+        }
+    }
+
+    private void changeRange(int start, int end) {
+        for (int i = start; i < end; i++) {
+            if (rangeSelector.setSelected(i, selectingInDrag)) changedInDrag.add(i);
+        }
     }
 
     private int positionNear(float x, float y) {
@@ -180,7 +195,7 @@ class PinchGrid extends GridView {
         int step = edgeStep();
         if (step == 0 || !canScrollVertically(step)) return;
         scrollListBy(step);
-        selectThrough(positionNear(pointerX, Math.max(0, Math.min(getHeight() - 1, pointerY))));
+        updateRange(positionNear(pointerX, Math.max(0, Math.min(getHeight() - 1, pointerY))));
         postOnAnimation(scrollOnEdge);
     }
 }

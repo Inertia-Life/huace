@@ -349,16 +349,19 @@ public final class MainActivity extends Activity {
         reviewGrid.setOnItemLongClickListener((parent, view, position, id) -> {
             if (!busy()) {
                 gridSelecting = true;
-                gridSelection.add(queue.get(position).uri());
                 reviewGrid.armRangeSelection(position);
+                gridSelection.add(queue.get(position).uri());
                 updateGridSelection();
             }
             return true;
         });
         reviewGrid.setRangeSelector(new PinchGrid.RangeSelector() {
             @Override public boolean enabled() { return gridSelecting && !busy(); }
-            @Override public boolean add(int position) { return gridSelection.add(queue.get(position).uri()); }
-            @Override public void remove(int position) { gridSelection.remove(queue.get(position).uri()); }
+            @Override public boolean isSelected(int position) { return gridSelection.contains(queue.get(position).uri()); }
+            @Override public boolean setSelected(int position, boolean selected) {
+                Uri uri = queue.get(position).uri();
+                return selected ? gridSelection.add(uri) : gridSelection.remove(uri);
+            }
             @Override public void changed() { updateGridSelection(); }
         });
         stage.addView(reviewGrid, new FrameLayout.LayoutParams(-1, -1));

@@ -164,16 +164,19 @@ public final class TrashActivity extends Activity {
         grid.setOnItemLongClickListener((parent, view, position, id) -> {
             if (!busy) {
                 selecting = true;
-                selected.add(entries.get(position).uri());
                 grid.armRangeSelection(position);
+                selected.add(entries.get(position).uri());
                 updateSelection();
             }
             return true;
         });
         grid.setRangeSelector(new PinchGrid.RangeSelector() {
             @Override public boolean enabled() { return selecting && !busy; }
-            @Override public boolean add(int position) { return selected.add(entries.get(position).uri()); }
-            @Override public void remove(int position) { selected.remove(entries.get(position).uri()); }
+            @Override public boolean isSelected(int position) { return selected.contains(entries.get(position).uri()); }
+            @Override public boolean setSelected(int position, boolean checked) {
+                Uri uri = entries.get(position).uri();
+                return checked ? selected.add(uri) : selected.remove(uri);
+            }
             @Override public void changed() { updateSelection(); }
         });
         grid.setOnScrollListener(new AbsListView.OnScrollListener() {
